@@ -1,0 +1,10 @@
+_ > nanoagent.plugin.v0001.ProductConfig:
+tagline: "Size, build and check a Bloom filter that meets its target"
+summary: "An agent sizes a Bloom filter for a seeded key set, builds it into a file, and checks its misses and false-positive rate, rebuilding until it meets the target. The verifier reads the file and recomputes everything with no model involved."
+highlights:
+  - "The verifier checks the actual filter file, not the agent's claims"
+  - "Rebuilding at the same path tests reading state after writing it"
+steps:
+  - "Ask for a filter for a key set by its seed, a target rate and a path"
+  - "The agent sizes, builds and measures the filter"
+  - "The verifier checks for misses and recomputes the rate"

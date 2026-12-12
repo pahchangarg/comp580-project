@@ -1,0 +1,676 @@
+diff --git a/nanoagent/src/nanoagent/core/agent.py b/nanoagent/src/nanoagent/core/agent.py
+index 52e5662..1392dd3 100644
+--- a/nanoagent/src/nanoagent/core/agent.py
++++ b/nanoagent/src/nanoagent/core/agent.py
+@@ -54,6 +54,7 @@ from nanoagent.core.dispatch import _is_arg_malformed, _unquote_arg_keys, invoke
+ from nanoagent.core.hooks import Hooks, RunHooks
+ from nanoagent.core.messages import assistant_message, last_assistant_text
+ from nanoagent.core.tool import build_tool_map, tool_progress, Tool
++from nanoagent.core.toolcache import ToolCache
+ from nanoagent.profiler import Profiler, RunProfile, StepProfiler
+ 
+ if TYPE_CHECKING:
+@@ -210,6 +211,8 @@ class AgentResult:
+     # Detailed model/tool timing and per-step token usage. ``step_durations`` remains above as
+     # the compact backwards-compatible view consumed by existing callers.
+     profile: RunProfile | None = None
++    # The run's tool-cache counters (:meth:`ToolCache.summary`), or None when the cache is off.
++    tool_cache: dict[str, Any] | None = None
+ 
+ 
+ class RunEventCallbacks(Protocol):
+@@ -242,6 +245,9 @@ class Agent:
+         compact: bool = False,
+         hooks: Hooks | None = None,
+         events: EventObserver | None = None,
++        tool_cache: bool = False,
++        tool_cache_threshold: int = 0,
++        tool_cache_audit: bool = False,
+     ) -> None:
+         """``compact`` picks the ``context_window`` policy: ``False`` (the default, used by every
+         batch/benchmark rollout) hard-stops with :attr:`StopReason.CONTEXT_WINDOW` once a reply's
+@@ -252,6 +258,10 @@ class Agent:
+         refuse a tool call — without editing it. ``events`` (see :mod:`nanoagent.execution.events`) is the
+         opposite: it only watches, mirroring the run to an NDJSON stream. ``None``, the default
+         for both, is not a no-op but no call at all.
++
++        ``tool_cache`` answers a repeated read from a per-run :class:`~nanoagent.core.toolcache.ToolCache`
++        instead of running it again; ``tool_cache_threshold`` lets near repeats (SimHash distance in
++        bits) hit too, and ``tool_cache_audit`` runs every served call anyway to count stale serves.
+         """
+         self._tools = build_tool_map(tools)
+         self._model = model
+@@ -264,6 +274,9 @@ class Agent:
+         self._compact = compact
+         self._hooks = hooks
+         self._events = events
++        self._tool_cache = tool_cache
++        self._tool_cache_threshold = tool_cache_threshold
++        self._tool_cache_audit = tool_cache_audit
+         for tool in tools:
+             tool.bind(self)
+ 
+@@ -329,6 +342,8 @@ class Agent:
+         hooks = self._hooks.begin(transcript) if self._hooks is not None else None
+         if hooks is not None:
+             hooks.fire("session_start", step=0)
++        # Per run as well: a cached result is only a pointer into this run's transcript.
++        cache = ToolCache(self._tool_cache_threshold, self._tool_cache_audit) if self._tool_cache else None
+         # Same per-run split, and done here rather than in each driver because `label` — the only
+         # thing telling concurrent rollouts apart in a shared stream — is only in scope here. The
+         # caller's callbacks still run; `on_delta` is teed only if there already was one, since
+@@ -357,6 +372,7 @@ class Agent:
+                 list(step_durations),
+                 error,
+                 profiler.snapshot(),
++                cache.summary() if cache is not None else None,
+             )
+ 
+         # Timing of the in-flight step, or None between steps. Built incrementally: a
+@@ -486,7 +502,7 @@ class Agent:
+                         break  # final answer — no dispatch to retry on
+                     td = time.monotonic()
+                     log_rows, tool_msgs = await self._dispatch(
+-                        reply.tool_calls, step, hooks, profile_step, on_tool
++                        reply.tool_calls, step, hooks, profile_step, on_tool, cache
+                     )
+                     tool_phase = time.monotonic() - td
+                     pending["tools"] += tool_phase
+@@ -548,6 +564,8 @@ class Agent:
+                         pending["model"] += time.monotonic() - tc
+                         raise
+                     pending["model"] += time.monotonic() - tc
++                    if cache is not None:
++                        cache.clear()
+                     if compaction_reply:
+                         summary_reply = compaction_reply[0]
+                         profile_step.finish_model_call(
+@@ -591,6 +609,7 @@ class Agent:
+         hooks: RunHooks | None = None,
+         profile: StepProfiler | None = None,
+         on_tool: Callable[[dict[str, Any]], None] | None = None,
++        cache: ToolCache | None = None,
+     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+         """Invoke every tool call concurrently; return (call_log rows, role=tool messages) in INPUT order.
+ 
+@@ -614,7 +633,7 @@ class Agent:
+                     )
+                 )
+             try:
+-                row, message = await self._run_one(call, step, hooks)
++                row, message = await self._run_one(call, step, hooks, cache)
+             except BaseException as error:
+                 if profile is not None:
+                     slot, timer = timers[index]
+@@ -641,12 +660,31 @@ class Agent:
+         return [row for row, _msg in results], [msg for _row, msg in results]
+ 
+     async def _run_one(
+-        self, call: ToolCall, step: int = 0, hooks: RunHooks | None = None
++        self,
++        call: ToolCall,
++        step: int = 0,
++        hooks: RunHooks | None = None,
++        cache: ToolCache | None = None,
+     ) -> tuple[dict[str, Any], dict[str, Any]]:
+-        if hooks is None:
++        served = None
++        if cache is not None:
++            try:
++                parsed = json.loads(call.arguments or "{}")
++            except json.JSONDecodeError:
++                parsed = None
++            if isinstance(parsed, dict):
++                served = cache.lookup(call.name, _unquote_arg_keys(parsed), step)
++        if served is not None:
++            text, is_error, args = served.text, False, _unquote_arg_keys(parsed)
++            if cache.audit:
++                fresh, _error, _args = await invoke_tool_call(self._tools, call)
++                cache.record_audit(served, str(fresh), step, call.name)
++        elif hooks is None:
+             text, is_error, args = await invoke_tool_call(self._tools, call)
+         else:
+             text, is_error, args = await self._run_one_hooked(call, step, hooks)
++        if cache is not None and served is None:
++            cache.observe(call.name, args, call.id, str(text), is_error, step)
+         # `id` links this log row to its `role="tool"` message (by tool_call_id) so the saved
+         # trajectory can inline `is_error` onto that message (trajectory._annotate_messages).
+         log_row = {
+diff --git a/nanoagent/src/nanoagent/core/toolcache.py b/nanoagent/src/nanoagent/core/toolcache.py
+new file mode 100644
+index 0000000..1582b24
+--- /dev/null
++++ b/nanoagent/src/nanoagent/core/toolcache.py
+@@ -0,0 +1,279 @@
++"""A sound cache of tool results for one agent run: skip a call the agent already made.
++
++Agents repeat themselves: they reread a file they read ten turns ago, recount a page, relist a
++directory. Each repeat pays for the tool's latency and puts the full observation into the context
++again. :class:`ToolCache` sits in :meth:`~nanoagent.core.agent.Agent._run_one`, in front of the
++tool: a read it has seen before, whose inputs nothing has written since, is answered from the cache
++with a short pointer to the earlier result instead of the result itself.
++
++Soundness rests on knowing what each call reads and writes, which a tool does not declare. The
++cache infers it (:func:`effects`):
++
++* **Kind**, from the tool's name: a name with a mutating verb (``build_filter``, ``record_tally``)
++  writes; a shell or code tool may do anything; every other tool reads.
++* **Resources**, from the tool's arguments: the value of every path-like field (``path``, ``file``,
++  ``destination`` ...). A call with no path-like field touches the tool's implicit state.
++
++Each cached entry keeps its read resources in a small Bloom filter. A write to resource ``r`` evicts
++every entry whose filter may hold ``r`` (a false positive only evicts an entry that was still
++fresh, never serves a stale one). A write with no named resource, or a tool that may do anything,
++evicts everything. Writes, errors and the ``submit`` call are never cached.
++
++Lookup is exact on the call's normalized form (keys sorted, strings stripped). With
++``threshold > 0`` a near repeat also hits: every read is indexed by a 64-bit SimHash of its
++normalized argument tokens in a 4-band LSH table, and the nearest earlier call of the same tool
++within ``threshold`` bits is served. Arguments that differ can mean a different result, so near
++hits trade repeats removed for false serves; ``audit`` measures that trade by running every served
++call anyway and recording whether its fresh result differs from the cached one.
++"""
++
++from __future__ import annotations
++
++import hashlib
++import json
++from dataclasses import dataclass, field
++from pathlib import PurePosixPath
++from typing import Any
++
++# A tool whose name holds one of these verbs changes state, so it is never cached and evicts.
++WRITE_VERBS = frozenset(
++    {
++        "append", "apply", "build", "commit", "create", "delete", "edit", "insert", "mkdir", "move",
++        "patch", "post", "push", "put", "record", "remove", "rename", "replace", "reset", "save",
++        "send", "set", "store", "update", "upload", "write",
++    }
++)  # fmt: skip
++# Tools that run arbitrary code or commands: any state may change, and what they read is unknown.
++OPAQUE_TOOLS = frozenset({"bash", "shell", "terminal", "python", "code_exec", "exec", "execute", "run_command"})
++# The task's answer: caching it would swallow the submission.
++NEVER_CACHED = frozenset({"submit"})
++# Argument names whose values name the state a call touches.
++PATH_FIELDS = frozenset(
++    {"path", "paths", "file", "files", "filename", "dir", "directory", "folder", "destination", "dest", "target", "source"}
++)
++IMPLICIT = "<implicit>"  # the resource a call with no path-like argument touches
++
++BLOOM_BITS = 256
++BLOOM_HASHES = 3
++SIMHASH_BITS = 64
++BANDS = 4
++BAND_BITS = SIMHASH_BITS // BANDS
++
++
++@dataclass(frozen=True)
++class Effects:
++    kind: str  # "read", "write" or "opaque"
++    resources: frozenset[str]  # path-like argument values, or {IMPLICIT}
++
++
++@dataclass
++class Entry:
++    tool: str
++    key: str
++    signature: int
++    call_id: str
++    text: str
++    reads: int  # Bloom filter of the read resources
++    implicit: bool  # reads the tool's implicit state
++
++
++@dataclass
++class Served:
++    text: str  # what the model sees: a pointer to the earlier result, or the result when shorter
++    entry: Entry
++    near: bool
++    distance: int
++
++
++@dataclass
++class CacheStats:
++    lookups: int = 0
++    hits: int = 0
++    near_hits: int = 0
++    misses: int = 0
++    writes: int = 0
++    evictions: int = 0
++    flushes: int = 0
++    chars_saved: int = 0
++    audited: int = 0
++    false_serves: int = 0
++    events: list[dict[str, Any]] = field(default_factory=list)
++
++
++def _tokens(name: str) -> list[str]:
++    return [part for part in name.lower().replace("-", "_").split("_") if part]
++
++
++def _path(value: Any) -> str:
++    return PurePosixPath(str(value).strip()).as_posix().removeprefix("./")
++
++
++def effects(tool: str, args: dict[str, Any]) -> Effects:
++    """What a call of ``tool`` with ``args`` reads or writes, inferred from its name and arguments."""
++    if tool in OPAQUE_TOOLS:
++        return Effects("opaque", frozenset({IMPLICIT}))
++    resources = set()
++    for name, value in args.items():
++        if name.lower() in PATH_FIELDS or name.lower().endswith(("_path", "_file", "_dir")):
++            for item in value if isinstance(value, list) else [value]:
++                resources.add(_path(item))
++    kind = "write" if WRITE_VERBS & set(_tokens(tool)) else "read"
++    return Effects(kind, frozenset(resources or {IMPLICIT}))
++
++
++def _normalize(value: Any) -> Any:
++    if isinstance(value, dict):
++        return {str(k).strip(): _normalize(v) for k, v in sorted(value.items(), key=lambda kv: str(kv[0]).strip())}
++    if isinstance(value, list):
++        return [_normalize(v) for v in value]
++    if isinstance(value, str):
++        return value.strip()
++    if isinstance(value, float) and value.is_integer():
++        return int(value)
++    return value
++
++
++def call_key(tool: str, args: dict[str, Any]) -> str:
++    """The call's normalized form: two calls with the same key are the same call."""
++    return json.dumps([tool, _normalize(args)], sort_keys=True, separators=(",", ":"))
++
++
++def _leaves(value: Any, prefix: str) -> list[str]:
++    if isinstance(value, dict):
++        return [token for k, v in value.items() for token in _leaves(v, f"{prefix}.{k}")]
++    if isinstance(value, list):
++        return [token for i, v in enumerate(value) for token in _leaves(v, f"{prefix}[{i}]")]
++    if isinstance(value, str):  # words, so two texts that share most words sign alike
++        return [f"{prefix}={word}" for word in value.lower().split()] or [f"{prefix}="]
++    return [f"{prefix}={json.dumps(value)}"]
++
++
++def _digest(text: str) -> int:
++    return int.from_bytes(hashlib.blake2b(text.encode(), digest_size=8).digest(), "big")
++
++
++def simhash(tool: str, args: dict[str, Any]) -> int:
++    """64-bit SimHash over the call's normalized argument tokens (the tool name is matched exactly)."""
++    tokens = _leaves(_normalize(args), "") or [""]
++    weights = [0] * SIMHASH_BITS
++    for token in tokens:
++        bits = _digest(token)
++        for i in range(SIMHASH_BITS):
++            weights[i] += 1 if bits >> i & 1 else -1
++    return sum(1 << i for i, w in enumerate(weights) if w > 0)
++
++
++def _bloom_bits(resource: str) -> int:
++    digest = hashlib.blake2b(resource.encode(), digest_size=16).digest()
++    h1, h2 = int.from_bytes(digest[:8], "big"), int.from_bytes(digest[8:], "big") | 1
++    return sum(1 << ((h1 + i * h2) % BLOOM_BITS) for i in range(BLOOM_HASHES))
++
++
++def _bands(signature: int) -> list[int]:
++    mask = (1 << BAND_BITS) - 1
++    return [signature >> (band * BAND_BITS) & mask for band in range(BANDS)]
++
++
++class ToolCache:
++    """One run's cache. Not shared between runs: :meth:`Agent.run` builds a new one each time."""
++
++    def __init__(self, threshold: int = 0, audit: bool = False) -> None:
++        if not 0 <= threshold <= SIMHASH_BITS:
++            raise ValueError(f"tool_cache_threshold must be between 0 and {SIMHASH_BITS}, got {threshold}")
++        self.threshold = threshold
++        self.audit = audit
++        self.stats = CacheStats()
++        self._entries: dict[str, Entry] = {}  # key -> entry
++        self._bands: list[dict[int, set[str]]] = [{} for _ in range(BANDS)]
++
++    def clear(self) -> None:
++        """Forget every entry: after compaction the pointers would name results the model no longer sees."""
++        self._entries.clear()
++        self._bands = [{} for _ in range(BANDS)]
++
++    def lookup(self, tool: str, args: dict[str, Any], step: int) -> Served | None:
++        """A cached result for this call, or None when it must run."""
++        if tool in NEVER_CACHED or effects(tool, args).kind != "read":
++            return None
++        self.stats.lookups += 1
++        key = call_key(tool, args)
++        entry, distance = self._entries.get(key), 0
++        if entry is None and self.threshold:
++            entry, distance = self._nearest(tool, simhash(tool, args))
++        if entry is None:
++            self.stats.misses += 1
++            self._log(step, tool, "miss")
++            return None
++        near = entry.key != key
++        pointer = f"[cached] Unchanged: same result as tool call {entry.call_id} above."
++        # A short result is cheaper to repeat than to point at; it is still marked as served.
++        text = pointer if len(pointer) < len(entry.text) else f"[cached] {entry.text}"
++        self.stats.near_hits += near
++        self.stats.hits += not near
++        self.stats.chars_saved += max(0, len(entry.text) - len(text))
++        self._log(step, tool, "near_hit" if near else "hit", source=entry.call_id, distance=distance, saved=len(entry.text) - len(text))
++        return Served(text=text, entry=entry, near=near, distance=distance)
++
++    def observe(self, tool: str, args: dict[str, Any], call_id: str, text: str, is_error: bool, step: int) -> None:
++        """Record a call that ran: cache a successful read, or evict what a write may have changed."""
++        if tool in NEVER_CACHED:
++            return
++        found = effects(tool, args)
++        if found.kind == "read":
++            if not is_error:
++                self._store(tool, args, call_id, text, found)
++            return
++        self.stats.writes += 1
++        if found.kind == "opaque" or IMPLICIT in found.resources:
++            self.stats.flushes += 1
++            self.stats.evictions += len(self._entries)
++            self._log(step, tool, "flush", evicted=len(self._entries))
++            self.clear()
++            return
++        probes = [_bloom_bits(resource) for resource in found.resources]
++        stale = [key for key, entry in self._entries.items() if any(entry.reads & bits == bits for bits in probes)]
++        for key in stale:
++            self._drop(key)
++        self.stats.evictions += len(stale)
++        self._log(step, tool, "write", evicted=len(stale))
++
++    def record_audit(self, served: Served, fresh_text: str, step: int, tool: str) -> None:
++        """Whether a served result was stale: its fresh result differs from the cached one."""
++        self.stats.audited += 1
++        stale = fresh_text != served.entry.text
++        self.stats.false_serves += stale
++        self._log(step, tool, "audit", source=served.entry.call_id, false_serve=stale, near=served.near)
++
++    def summary(self) -> dict[str, Any]:
++        stats = self.stats
++        return {key: value for key, value in stats.__dict__.items() if key != "events"}
++
++    def _store(self, tool: str, args: dict[str, Any], call_id: str, text: str, found: Effects) -> None:
++        key = call_key(tool, args)
++        if key in self._entries:
++            return
++        reads = 0
++        for resource in found.resources - {IMPLICIT}:
++            reads |= _bloom_bits(resource)
++        entry = Entry(tool, key, simhash(tool, args), call_id, text, reads, IMPLICIT in found.resources)
++        self._entries[key] = entry
++        for band, value in enumerate(_bands(entry.signature)):
++            self._bands[band].setdefault(value, set()).add(key)
++
++    def _drop(self, key: str) -> None:
++        entry = self._entries.pop(key)
++        for band, value in enumerate(_bands(entry.signature)):
++            self._bands[band].get(value, set()).discard(key)
++
++    def _nearest(self, tool: str, signature: int) -> tuple[Entry | None, int]:
++        candidates = {key for band, value in enumerate(_bands(signature)) for key in self._bands[band].get(value, ())}
++        best: tuple[Entry | None, int] = (None, SIMHASH_BITS + 1)
++        for key in sorted(candidates):
++            entry = self._entries[key]
++            distance = (entry.signature ^ signature).bit_count()
++            if entry.tool == tool and distance <= self.threshold and distance < best[1]:
++                best = (entry, distance)
++        return best if best[0] is not None else (None, 0)
++
++    def _log(self, step: int, tool: str, event: str, **details: Any) -> None:
++        self.stats.events.append({"step": step, "tool": tool, "event": event, **details})
+diff --git a/nanoagent/src/nanoagent/harness/nanoagent.py b/nanoagent/src/nanoagent/harness/nanoagent.py
+index 240d29a..7c9425b 100644
+--- a/nanoagent/src/nanoagent/harness/nanoagent.py
++++ b/nanoagent/src/nanoagent/harness/nanoagent.py
+@@ -28,6 +28,10 @@ class NanoAgentConfig(Config):
+     skills: str | None = MISSING
+     context_files: list[str] = MISSING
+     events: str | None = MISSING
++    # The tool-call cache (see nanoagent.core.toolcache); off unless a config turns it on.
++    tool_cache: bool = False
++    tool_cache_threshold: int = 0
++    tool_cache_audit: bool = False
+ 
+     def runtime(self, *, system_prompt: str) -> AgentConfig:
+         return AgentConfig(
+@@ -40,6 +44,9 @@ class NanoAgentConfig(Config):
+             skills=self.skills,
+             context_files=self.context_files,
+             events=self.events,
++            tool_cache=self.tool_cache,
++            tool_cache_threshold=self.tool_cache_threshold,
++            tool_cache_audit=self.tool_cache_audit,
+         )
+ 
+ 
+diff --git a/nanoagent/src/nanoagent/runtime/build.py b/nanoagent/src/nanoagent/runtime/build.py
+index 21e9ded..4755b9f 100644
+--- a/nanoagent/src/nanoagent/runtime/build.py
++++ b/nanoagent/src/nanoagent/runtime/build.py
+@@ -125,4 +125,7 @@ def build_agent(
+         # One writer for the whole batch: Agent.run splits it per rollout, stamping each line
+         # with the task id it was given as `label`.
+         events=EventWriter(cfg.agent.events) if cfg.agent.events else None,
++        tool_cache=cfg.agent.tool_cache,
++        tool_cache_threshold=cfg.agent.tool_cache_threshold,
++        tool_cache_audit=cfg.agent.tool_cache_audit,
+     )
+diff --git a/nanoagent/src/nanoagent/runtime/config.py b/nanoagent/src/nanoagent/runtime/config.py
+index 9fc8490..e2af090 100644
+--- a/nanoagent/src/nanoagent/runtime/config.py
++++ b/nanoagent/src/nanoagent/runtime/config.py
+@@ -242,6 +242,12 @@ class AgentConfig(Config):
+     # NDJSON event stream: one line per streamed fragment / step / tool call / run end, for a UI
+     # or a log tailer to consume live (see :mod:`nanoagent.execution.events`). null = don't write one.
+     events: str | None = MISSING
++    # Answer a repeated tool read from a per-run cache instead of running it again (see
++    # nanoagent.core.toolcache): exact repeats only at threshold 0, near repeats within that many
++    # SimHash bits above it. audit runs every served call anyway and counts stale serves.
++    tool_cache: bool = False
++    tool_cache_threshold: int = 0
++    tool_cache_audit: bool = False
+ 
+     def __post_init__(self) -> None:
+         # max_steps caps the rollout loop's turns; a non-positive value makes the loop
+diff --git a/nanoagent/src/nanoagent/trajectory/atif.py b/nanoagent/src/nanoagent/trajectory/atif.py
+index afbe265..ff5d1b5 100644
+--- a/nanoagent/src/nanoagent/trajectory/atif.py
++++ b/nanoagent/src/nanoagent/trajectory/atif.py
+@@ -103,7 +103,14 @@ def to_atif(
+             "total_completion_tokens": completion,
+             "total_cached_tokens": cached,
+             "total_steps": len(steps),
+-            "extra": {"cost": result.cost, "stop_reason": result.stop_reason.value},
++            "extra": {
++                "cost": result.cost,
++                "stop_reason": result.stop_reason.value,
++                "model_seconds": sum(step.get("model", 0.0) for step in result.step_durations),
++                "tool_seconds": sum(step.get("tools", 0.0) for step in result.step_durations),
++                "tool_calls": len(result.tool_calls),
++                **({"tool_cache": result.tool_cache} if result.tool_cache is not None else {}),
++            },
+         },
+     }
+ 
+diff --git a/nanoagent/test/test_toolcache.py b/nanoagent/test/test_toolcache.py
+new file mode 100644
+index 0000000..a6644a6
+--- /dev/null
++++ b/nanoagent/test/test_toolcache.py
+@@ -0,0 +1,173 @@
++"""The tool-call cache: what it infers, when it serves, when it evicts, and how the agent loop uses it."""
++
++from __future__ import annotations
++
++import json
++
++import pytest
++
++from nanoagent.core.agent import Agent, Reply, ToolCall
++from nanoagent.core.tool import Tool
++from nanoagent.core.toolcache import IMPLICIT, ToolCache, call_key, effects, simhash
++
++LONG = "x" * 400  # longer than the pointer, so a hit is answered with the pointer
++
++
++def test_effects_infers_kind_and_resources() -> None:
++    assert effects("read_tally", {"path": "./t/tally.json"}) == effects("read_tally", {"path": "t/tally.json"})
++    assert effects("read_tally", {"path": "a.json"}).kind == "read"
++    assert effects("record_tally", {"path": "a.json", "items": []}).kind == "write"
++    assert effects("build_filter", {"seed": 1, "path": "f.json"}).resources == frozenset({"f.json"})
++    assert effects("neighbors", {"seed": 1, "node": 2}).resources == frozenset({IMPLICIT})
++    assert effects("bash", {"command": "cat a"}).kind == "opaque"
++
++
++def test_normalized_calls_share_a_key() -> None:
++    assert call_key("t", {"b": 1, "a": " x "}) == call_key("t", {"a": "x", "b": 1.0})
++    assert call_key("t", {"a": [1, 2]}) != call_key("t", {"a": [2, 1]})  # order may matter
++    assert simhash("t", {"a": 1}) == simhash("t", {"a": 1})
++
++
++def test_exact_repeat_hits_and_points_at_the_first_call() -> None:
++    cache = ToolCache()
++    assert cache.lookup("count_page", {"seed": 1, "page": 0}, 0) is None
++    cache.observe("count_page", {"seed": 1, "page": 0}, "call-1", LONG, False, 0)
++    served = cache.lookup("count_page", {"page": 0, "seed": 1}, 1)
++    assert served is not None and "call-1" in served.text and not served.near
++    assert cache.lookup("count_page", {"seed": 1, "page": 1}, 1) is None
++    assert cache.stats.hits == 1 and cache.stats.misses == 2 and cache.stats.chars_saved == 400 - len(served.text)
++
++
++def test_a_short_result_is_served_whole() -> None:
++    cache = ToolCache()
++    cache.observe("key_count", {"seed": 1}, "call-1", '{"keys": 3}', False, 0)
++    assert cache.lookup("key_count", {"seed": 1}, 1).text == '[cached] {"keys": 3}'
++
++
++def test_a_write_evicts_only_reads_of_its_path() -> None:
++    cache = ToolCache()
++    cache.observe("measure_fpr", {"seed": 1, "path": "f.json"}, "c1", LONG, False, 0)
++    cache.observe("measure_fpr", {"seed": 1, "path": "g.json"}, "c2", LONG, False, 0)
++    cache.observe("key_count", {"seed": 1}, "c3", LONG, False, 0)
++    cache.observe("build_filter", {"seed": 1, "bits": 64, "hashes": 2, "path": "f.json"}, "c4", LONG, False, 1)
++    assert cache.lookup("measure_fpr", {"seed": 1, "path": "f.json"}, 2) is None
++    assert cache.lookup("measure_fpr", {"seed": 1, "path": "g.json"}, 2) is not None
++    assert cache.lookup("key_count", {"seed": 1}, 2) is not None  # implicit state: no path was written
++    assert cache.stats.writes == 1 and cache.stats.evictions == 1
++
++
++def test_a_write_without_a_path_or_an_opaque_tool_flushes_everything() -> None:
++    for tool, args in (("save_notes", {"text": "n"}), ("bash", {"command": "rm -rf x"})):
++        cache = ToolCache()
++        cache.observe("read_tally", {"path": "t.json"}, "c1", LONG, False, 0)
++        cache.observe(tool, args, "c2", LONG, False, 1)
++        assert cache.lookup("read_tally", {"path": "t.json"}, 2) is None
++
++
++def test_writes_errors_and_submit_are_never_served() -> None:
++    cache = ToolCache()
++    cache.observe("read_tally", {"path": "t.json"}, "c1", "Error: missing", True, 0)
++    assert cache.lookup("read_tally", {"path": "t.json"}, 1) is None
++    cache.observe("record_tally", {"path": "t.json"}, "c2", LONG, False, 1)
++    assert cache.lookup("record_tally", {"path": "t.json"}, 2) is None
++    cache.observe("submit", {"value": 1}, "c3", LONG, False, 2)
++    assert cache.lookup("submit", {"value": 1}, 3) is None
++
++
++def test_near_repeats_hit_only_above_threshold_zero() -> None:
++    args = {"seed": 1, "query": "alpha beta gamma delta epsilon zeta eta theta"}
++    near = {"seed": 1, "query": "alpha beta gamma delta epsilon zeta eta iota"}
++    distance = (simhash("search", args) ^ simhash("search", near)).bit_count()
++    exact_only = ToolCache()
++    exact_only.observe("search", args, "c1", LONG, False, 0)
++    assert exact_only.lookup("search", near, 1) is None
++    loose = ToolCache(threshold=64)
++    loose.observe("search", args, "c1", LONG, False, 0)
++    served = loose.lookup("search", near, 1)
++    assert served is not None and served.near and served.distance == distance
++    assert loose.lookup("other", near, 1) is None  # never across tools
++
++
++def test_threshold_is_bounded() -> None:
++    with pytest.raises(ValueError):
++        ToolCache(threshold=65)
++
++
++class Counter(Tool):
++    """Count reads of a value, and change it."""
++
++    NAME = "read_value"
++    PARAMETERS = {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}
++
++    def __init__(self, store: dict[str, int], runs: list[str]) -> None:
++        self.store, self.runs = store, runs
++
++    def run(self, path: str) -> str:
++        self.runs.append(path)
++        return json.dumps({"path": path, "value": self.store.get(path, 0), "pad": LONG})
++
++
++class Writer(Tool):
++    """Set a value."""
++
++    NAME = "write_value"
++    PARAMETERS = {
++        "type": "object",
++        "properties": {"path": {"type": "string"}, "value": {"type": "integer"}},
++        "required": ["path", "value"],
++    }
++
++    def __init__(self, store: dict[str, int]) -> None:
++        self.store = store
++
++    def run(self, path: str, value: int) -> str:
++        self.store[path] = value
++        return "ok"
++
++
++class Script:
++    """A model that makes the scripted calls, one per turn, then answers."""
++
++    def __init__(self, calls: list[tuple[str, dict]]) -> None:
++        self.calls = calls
++
++    async def query(self, messages, tools, on_delta=None, **_):
++        turn = sum(1 for message in messages if message["role"] == "assistant")
++        if turn == len(self.calls):
++            return Reply(content="done")
++        name, args = self.calls[turn]
++        return Reply(content=None, tool_calls=[ToolCall(f"call-{turn}", name, json.dumps(args))])
++
++
++SCRIPT = [
++    ("read_value", {"path": "a"}),
++    ("read_value", {"path": "a"}),  # repeat: served
++    ("write_value", {"path": "a", "value": 7}),
++    ("read_value", {"path": "a"}),  # after a write: runs again, sees 7
++    ("read_value", {"path": "a"}),  # repeat: served
++]
++
++
++async def _run(cache: bool, audit: bool = False) -> tuple[object, list[str]]:
++    store: dict[str, int] = {}
++    runs: list[str] = []
++    agent = Agent(
++        Script(SCRIPT), [Counter(store, runs), Writer(store)], system_prompt="s", tool_cache=cache, tool_cache_audit=audit
++    )
++    return await agent.run("go"), runs
++
++
++async def test_the_agent_skips_repeats_but_not_reads_after_a_write() -> None:
++    baseline, base_runs = await _run(cache=False)
++    cached, cache_runs = await _run(cache=True)
++    assert len(base_runs) == 4 and len(cache_runs) == 2
++    outputs = [row["output"] for row in cached.tool_calls]
++    assert "call-0" in outputs[1] and '"value": 7' in outputs[3] and "call-3" in outputs[4]
++    assert baseline.tool_cache is None
++    assert cached.tool_cache["hits"] == 2 and cached.tool_cache["evictions"] == 1
++
++
++async def test_audit_runs_served_calls_and_finds_no_false_serve() -> None:
++    audited, runs = await _run(cache=True, audit=True)
++    assert len(runs) == 4
++    assert audited.tool_cache["audited"] == 2 and audited.tool_cache["false_serves"] == 0

@@ -1,0 +1,44 @@
+_ > nanoagent.plugin.v0001.ManifestConfig:
+id: tc-bloom-builder
+name: Bloom Filter Builder
+version: 0.1.0
+status: in-development
+spec: nanoagent.plugin/v0001
+
+runtime > nanoagent.plugin.v0001.RuntimeConfig:
+  type: mcp_stdio
+  command: [uv, run, --frozen, python, -m, plugin]
+
+permissions > nanoagent.plugin.v0001.PermissionsConfig:
+  network > nanoagent.plugin.v0001.NetworkConfig:
+    hosts: []
+  filesystem > nanoagent.plugin.v0001.FilesystemConfig:
+    write: [workspace]
+
+# One entry per contract.Tool; its input and output classes are contract.TOOLS's.
+tools > dict[contract.Tool, nanoagent.plugin.v0001.ToolConfig]:
+  key_count:
+    description: Count the numbered key set's keys and show the first one
+  bloom_parameters:
+    description: Compute the optimal Bloom filter bit and hash counts for a key count and target false-positive rate
+  build_filter:
+    description: Build a Bloom filter of the numbered key set with given bits and hashes, saved as a JSON file in the workspace
+  check_members:
+    description: Test every key of the set against a saved filter and count the ones it misses
+  measure_fpr:
+    description: Measure a saved filter's false-positive rate on 4000 keys outside the set
+  reference_filter:
+    description: Build the optimal filter for a target rate and measure it
+
+# One entry per contract.Task; its input and output classes are contract.TASKS's.
+tasks > dict[contract.Task, nanoagent.plugin.v0001.TaskConfig]:
+  build-bloom-filter:
+    description: Size, build and check a Bloom filter that meets a target false-positive rate
+    runner: agent
+    tools: [key_count, bloom_parameters, build_filter, check_members, measure_fpr]
+    reference: reference_filter
+    instructions: |-
+      The key set is fixed by its seed: pass the task's seed to every tool that takes one. Count its keys with key_count, and size the filter with bloom_parameters.
+      Build the filter at the task's path with build_filter. Check it with check_members (it must miss no key) and measure_fpr (its rate must be at most 1.5 times the target).
+      If it falls short, rebuild it at the same path with other bits or hashes and check it again. Do not use more than twice the optimal bits.
+      Submit the path, the filter's bits and hashes, and measured_fpr exactly as measure_fpr last returned it for the filter you submit.

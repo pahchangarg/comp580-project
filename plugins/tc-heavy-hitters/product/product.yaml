@@ -1,0 +1,10 @@
+_ > nanoagent.plugin.v0001.ProductConfig:
+tagline: "Find the items that dominate an event stream"
+summary: "An agent counts a seeded event stream page by page, keeps running totals in a tally file, and submits every item above a percent threshold with its exact count. The verifier recounts the stream with no model involved."
+highlights:
+  - "Exact counts, so near misses and boundary items are caught"
+  - "A tally file makes the agent read back state it wrote"
+steps:
+  - "Ask for the heavy hitters of a stream by its seed and a threshold"
+  - "The agent counts each page and keeps a running tally"
+  - "The verifier recounts the stream and checks every item"

@@ -1,0 +1,10 @@
+_ > nanoagent.plugin.v0001.ProductConfig:
+tagline: "Find the weakest link in a weighted graph"
+summary: "An agent explores a seeded weighted graph one node at a time and submits a global minimum cut. The verifier rebuilds the graph and checks the cut against an exact Stoer-Wagner minimum, with no model involved."
+highlights:
+  - "Every graph is reproducible from one seed number"
+  - "Any optimal cut passes, and no suboptimal cut does"
+steps:
+  - "Ask for a minimum cut of a graph by its seed"
+  - "The agent explores neighbors and weighs candidate cuts"
+  - "The verifier checks the cut against the exact minimum"

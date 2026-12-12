@@ -1,0 +1,11 @@
+model,task,arm,trials,success_rate,executed,reducible,input,latency
+scripted,bloom-filter,baseline,1,1.0,11,3,0,3.1617665030005355
+scripted,bloom-filter,cache,1,1.0,8,0,0,2.3230573759999515
+scripted,distinct-users,baseline,1,1.0,21,5,0,5.688045009000689
+scripted,distinct-users,cache,1,1.0,16,0,0,4.282570287000226
+scripted,heavy-hitters,baseline,1,1.0,22,5,0,7.144929659000809
+scripted,heavy-hitters,cache,1,1.0,17,0,0,5.292562860000089
+scripted,min-cut,baseline,1,1.0,19,5,0,5.5494746719994055
+scripted,min-cut,cache,1,1.0,14,0,0,4.3831588399996235
+scripted,near-duplicates,baseline,1,1.0,23,7,0,7.800048066999125
+scripted,near-duplicates,cache,1,1.0,16,0,0,5.3212728429991785

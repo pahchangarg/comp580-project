@@ -1,0 +1,39 @@
+_ > nanoagent.plugin.v0001.ManifestConfig:
+id: tc-min-cut
+name: Min Cut Explorer
+version: 0.1.0
+status: in-development
+spec: nanoagent.plugin/v0001
+
+runtime > nanoagent.plugin.v0001.RuntimeConfig:
+  type: mcp_stdio
+  command: [uv, run, --frozen, python, -m, plugin]
+
+permissions > nanoagent.plugin.v0001.PermissionsConfig:
+  network > nanoagent.plugin.v0001.NetworkConfig:
+    hosts: []
+  filesystem > nanoagent.plugin.v0001.FilesystemConfig:
+    write: [workspace]
+
+# One entry per contract.Tool; its input and output classes are contract.TOOLS's.
+tools > dict[contract.Tool, nanoagent.plugin.v0001.ToolConfig]:
+  graph_summary:
+    description: List the numbered graph's node ids, its edge count and its total edge weight
+  neighbors:
+    description: List one node's neighbors in the numbered graph, with each edge's weight
+  cut_weight:
+    description: Weigh the cut between a set of nodes and the rest of the numbered graph
+  min_cut:
+    description: Compute an exact global minimum cut of the numbered graph (Stoer-Wagner)
+
+# One entry per contract.Task; its input and output classes are contract.TASKS's.
+tasks > dict[contract.Task, nanoagent.plugin.v0001.TaskConfig]:
+  find-min-cut:
+    description: Find a minimum cut of a weighted graph by exploring it
+    runner: agent
+    tools: [graph_summary, neighbors, cut_weight]
+    reference: min_cut
+    instructions: |-
+      The graph is fixed by its seed: pass the task's seed to every tool. Explore it with graph_summary and neighbors, and weigh candidate cuts with cut_weight.
+      Find a global minimum cut: a set of nodes, not empty and not every node, whose edges to the rest have the smallest possible total weight.
+      Submit that side, ascending, and its weight exactly as cut_weight returned it.

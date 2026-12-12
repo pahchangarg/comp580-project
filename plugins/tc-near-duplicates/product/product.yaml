@@ -1,0 +1,10 @@
+_ > nanoagent.plugin.v0001.ProductConfig:
+tagline: "Find the near-duplicate documents in a corpus"
+summary: "An agent reads a seeded corpus, decides which documents look alike, and confirms each pair's shingle Jaccard similarity. The verifier rebuilds the corpus and checks the exact pair set with no model involved."
+highlights:
+  - "Exact shingle similarity, so every pair is decided by code"
+  - "Edited copies make the near duplicates realistic"
+steps:
+  - "Ask for the near duplicates of a corpus by its seed and a threshold"
+  - "The agent reads documents and compares likely pairs"
+  - "The verifier checks the pair set exactly"

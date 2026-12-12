@@ -1,0 +1,10 @@
+_ > nanoagent.plugin.v0001.ProductConfig:
+tagline: "Count each day's distinct users across a sharded login log"
+summary: "An agent reads a seeded login log shard by shard, skips malformed rows, and submits each day's distinct user count. The verifier rereads the log and checks every count exactly, with no model involved."
+highlights:
+  - "Repeats, cross-shard users and malformed rows test real deduplication"
+  - "Every log is reproducible from one seed number"
+steps:
+  - "Ask for the daily distinct users of a log by its seed"
+  - "The agent reads every shard for every day"
+  - "The verifier checks each day's count exactly"
