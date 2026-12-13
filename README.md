@@ -2,6 +2,9 @@
 
 COMP 480/580 final project: Pahchan Garg (pp63) and Raghav Bollaman (NetID TBD).
 
+**The final version is in [student-benchmark/](student-benchmark/)**: the cache as variants of the course benchmark's
+`pi` harness, with the report and its scripts. The rest of this repository is the earlier design.
+
 Agents repeat tool calls they have already made: they reread a document, recount a page, relist
 shards. We add a per-run tool-call cache to NanoAgent (the course harness behind RUSH Lab) that answers
 a repeated read with a short pointer to the earlier result instead of running it again, and that stays
