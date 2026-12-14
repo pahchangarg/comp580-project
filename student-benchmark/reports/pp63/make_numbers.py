@@ -127,11 +127,16 @@ def right(result: dict) -> bool:
 def why(result: dict) -> str:
     error = result["result"]["error"]
     if error is None:
-        return result["result"]["check"]["reason"]
+        return home(result["result"]["check"]["reason"])
     # The full 402 response contains account metadata; only the cause belongs in the report.
     if "with 402:" in error and "openrouter_credits" in error:
         return "OpenRouter HTTP 402: insufficient credit for the requested token limit (not graded)"
-    return error
+    return home(error)
+
+
+def home(text: str) -> str:
+    """The text with a home directory written as ~, so the report names no account."""
+    return re.sub(r"/(?:Users|home)/[^/\s'\"]+", "~", text)
 
 
 def stats(results: list[dict]) -> dict[str, float]:
@@ -383,6 +388,7 @@ def short_why(result: dict) -> str:
     the start of the verifier's reason (the whole reason is in the appendix, task0_failures.tex)."""
     error = result["result"]["error"]
     if error is not None:
+        error = home(error)
         if "ConnectionReset" in error:
             return "error: the provider reset the connection"
         if "402" in error and "credit" in error.lower():
