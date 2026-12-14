@@ -29,7 +29,7 @@ Include these results in your report, organized by task and model. For each task
 
 Present these results in a table so they are easy to compare. Report the results for each task separately rather than providing only an aggregate across all tasks.
 
-### 1. Task Selection — 1–2 paragraphs
+### 1. Task Selection (1–2 paragraphs)
 Describe the five tasks you selected and explain why they are representative of the problem you are studying. Be specific about what each task involves and why it is useful for evaluating your hypothesis.
 
 ### 2. Task Validation
@@ -37,7 +37,7 @@ Explain how you built the validation subroutine for each task. How does it verif
 
 Describe how you developed and checked the validator, and include any prompts you used during that process.
 
-### 3. Your Idea and Hypothesis — 1–2 paragraphs
+### 3. Your Idea and Hypothesis (1–2 paragraphs)
 Describe your idea and explain why it should improve agentic efficiency. State a concrete hypothesis and explain the mechanism behind the expected improvement. Be as specific as possible.
 
 Example of a bad description:
@@ -84,10 +84,10 @@ Describe how you checked that the measurements are stable across multiple trials
 
 Be specific and brief.
 
-### 8. Experimental Results — 1–2 paragraphs per use case
+### 8. Experimental Results (1–2 paragraphs per use case)
 Present the metric comparisons between your method and the baseline, holding the underlying LLM fixed for each harness comparison.
 
 For each use case, provide 1–2 paragraphs summarizing the experimental results and explaining what they show about your hypothesis.
 
-### 9. Conclusion — 1 paragraph
+### 9. Conclusion (1 paragraph)
 Summarize what your experiments demonstrate and why the evidence supports your conclusion.
