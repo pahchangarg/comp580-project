@@ -33,6 +33,7 @@ sys.path.insert(0, str(ROOT / "benchmark"))
 sys.path.insert(0, str(HERE))
 
 import batch  # noqa: E402
+import cases  # noqa: E402
 import plugins  # noqa: E402
 import repeats  # noqa: E402
 
@@ -493,7 +494,8 @@ def main(config: ReportConfig) -> None:
     repeats.census(config.tasks, [(harness, model) for harness in references for model in config.models], grouped)
     if config.batch:
         batch.write(config.tasks, config.base, config.batch, list(config.batch_models) or config.models[:1], grouped)
-    print(f"wrote numbers.tex, task0.tex, main_plot.pdf, repeats.tex, repeats_plot.pdf, census.tex{' and batch.tex' if config.batch else ''} in {HERE}")
+    cases.write(config.tasks)
+    print(f"wrote numbers.tex, task0.tex, task0_failures.tex, main_plot.pdf, repeats.tex, repeats_plot.pdf, census.tex, cases.tex{' and batch.tex' if config.batch else ''} in {HERE}")
 
 
 if __name__ == "__main__":
