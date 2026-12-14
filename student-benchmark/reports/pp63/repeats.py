@@ -446,7 +446,7 @@ def census(tasks: list[str], pairs: list[tuple[str, str]], grouped: dict) -> Non
             f"{values['RunsReducible']} & {values['ReducibleChars']} & {values['Input']} & {values['Bound']} \\\\"
         )
     table = [
-        "\\begin{center}\\footnotesize\\setlength{\\tabcolsep}{3.5pt}",
+        "\\begin{center}\\scriptsize\\setlength{\\tabcolsep}{2pt}",
         "\\begin{tabular}{llrrrrrrrr}\\toprule",
         " & & & \\multicolumn{3}{c}{Per run} & Runs with a & Reducible & Input & Most a cache \\\\",
         "Harness & Model & Runs & Tool calls & Repeats & Reducible & reducible one & chars per run & per run & could save (\\%) \\\\\\midrule",

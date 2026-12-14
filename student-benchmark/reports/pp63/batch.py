@@ -1,19 +1,23 @@
-"""How the batch-read variant (toolcache v4, harnesses/pi-toolcache-batch/) was used, from its runs' transcripts and the
+"""How the batch-read variants (toolcache v4 and v5, harnesses/pi-toolcache-batch/ and pi-toolcache-v5/) were used, from its runs' transcripts and the
 log its server leaves in the workspace (.toolcache_log.jsonl, one line per read call: the paths asked, the files
 returned, those answered with a [cached] note, the blocks pointed back to, and the characters returned and saved).
 
-make_numbers.py calls write() and it writes batch.tex beside it: for the variant and, for comparison, the base on each
-model the variant ran on (macro names as \\Batch<Harness><Model><Key>, e.g. \\BatchPiToolcacheBatchGeminiThreeOneFlashLiteCachedNotes):
+make_numbers.py calls write() and it writes batch.tex beside it: for each variant and, for comparison, the base on each
+model the variants ran on (macro names as \\Batch<Harness><Model><Key>, e.g. \\BatchPiToolcacheBatchGeminiThreeOneFlashLiteCachedNotes):
 
   * Runs, and Logs, the runs whose server left its log;
-  * ReadCalls, Files, CachedNotes, Blocks and SavedChars, per run, from the logs (the variant only);
+  * ReadCalls, Files, CachedNotes, Blocks and SavedChars, per run, from the logs (the variants only);
   * FirstBatch, the percent of runs whose first tool call was one read of the working directory (".", or its path) and
     FirstSkill, of those whose first tool call read the skill's SKILL.md (with the variant's read or with pi's own);
   * per run, the calls of each tool (Read, Bash, Write, Edit, and McpToolcacheRead), from the transcripts;
   * SetupChars, the characters of the setup sent with every model call: the system prompt as the harness sent it and
     the tool definitions, from the transcript's first entries;
   * ToolTurns and ReadTurns, per run, the model calls that made tool calls and those whose tool calls only read: a read
-    tool, or a command that runs no program and writes nothing (ls, cat, head, find, wc, echo, grep and the like).
+    tool, or a command that runs no program and writes nothing (ls, cat, head, find, wc, echo, grep and the like);
+  * AnswerRuns, the runs with a command that ran a program and printed something without an error, and AfterAnswer,
+    the mean model calls those runs made after the first such command: the turns spent after a first answer was in
+    hand, checking it or starting over;
+  * InstallRuns, the runs that tried to install a package (pip, npm or apt) or failed to import a module.
 """
 
 import json
@@ -28,6 +32,9 @@ TOOLS = ["read", "bash", "write", "edit", "mcp__toolcache__read"]
 # A command that runs a program or writes: what makes a turn more than reading.
 COMPUTES = re.compile(r"python|node|perl|ruby|awk|\bjq\b|\bbc\b|<<|>|\bsed\s+-i|\btee\b")
 WORKSPACE = re.compile(r"Current working directory: (\S+)")
+# An output that shows its command failed, and a command that tries to install a package.
+FAILED = re.compile(r"Traceback|Error|No such file|command not found|exit code [1-9]|Exit code [1-9]")
+INSTALLS = re.compile(r"\bpip3?\s+install\b|\bnpm\s+(install|i)\b|\bapt(-get)?\s+install\b")
 
 
 def setup_chars(folder: Path) -> int | None:
@@ -85,6 +92,16 @@ def turns(calls: list[dict]) -> tuple[int, int]:
     return len(by_turn), sum(all(reads(call) for call in made) for made in by_turn.values())
 
 
+def after_answer(calls: list[dict], model_calls: int) -> int | None:
+    """The model calls a run made after the one whose command first computed something and printed it without failing
+    (a command that runs a program, whose output is known, not empty and shows no error); None when none did."""
+    for call in calls:
+        output = call["output"]
+        if repeats.kind(call["name"]) == "run" and COMPUTES.search(repeats.command_of(call["arguments"]) or "") and output and output.strip() and not FAILED.search(output):
+            return max(model_calls - call["model_call"], 0) if call["model_call"] is not None else None
+    return None
+
+
 def run_summary(result: dict) -> dict:
     """One run's counts: its tool calls by name, how its first call read, and its server's log, if any."""
     folder = Path(result["_folder"])
@@ -102,15 +119,17 @@ def run_summary(result: dict) -> dict:
         "setup": setup_chars(folder),
     }
     found["tool_turns"], found["read_turns"] = turns(calls)
+    found["after_answer"] = after_answer(calls, result["efficiency"]["model_calls"])
+    found["install"] = any(INSTALLS.search(repeats.command_of(call["arguments"]) or "") or "ModuleNotFoundError" in (call["output"] or "") for call in calls)
     for key in ("files", "cached", "blocks", "saved"):
         found[key] = sum(record.get(key, 0) for record in log or [])
     found["read_calls"] = len(log or [])
     return found
 
 
-def write(tasks: list[str], base: str, variant: str, models: list[str], grouped: dict) -> None:
+def write(tasks: list[str], base: str, variants: list[str], models: list[str], grouped: dict) -> None:
     lines = []
-    for harness in (base, variant):
+    for harness in (base, *variants):
         for model in models:
             runs = [run_summary(r) for task in tasks for r in grouped[task, harness, model]]
             name = repeats.macro("Batch", harness, model.split("/")[-1])
@@ -123,8 +142,11 @@ def write(tasks: list[str], base: str, variant: str, models: list[str], grouped:
                 "SetupChars": f"{mean(sized):,.0f}" if (sized := [r["setup"] for r in runs if r["setup"] is not None]) else "--",
                 "ToolTurns": f"{mean(r['tool_turns'] for r in runs):.2f}" if runs else "--",
                 "ReadTurns": f"{mean(r['read_turns'] for r in runs):.2f}" if runs else "--",
+                "AnswerRuns": str(len(answered := [r["after_answer"] for r in runs if r["after_answer"] is not None])),
+                "AfterAnswer": f"{mean(answered):.2f}" if answered else "--",
+                "InstallRuns": str(sum(r["install"] for r in runs)),
             }
-            if harness == variant:
+            if harness != base:
                 values |= {
                     "ReadCalls": f"{mean(r['read_calls'] for r in logged):.1f}" if logged else "--",
                     "Files": f"{mean(r['files'] for r in logged):.1f}" if logged else "--",

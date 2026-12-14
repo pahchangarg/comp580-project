@@ -5,7 +5,7 @@
 It reads report.yaml beside it (overrides as key=value after the script) and writes, beside it, numbers.tex (a macro for
 every number the report states, and the two sweep commands), task0.tex (one table per task) and main_plot.pdf, and,
 through repeats.py, the repeat analysis of the base harness against the variant (repeats.tex and repeats_plot.pdf) and
-of every reference harness on every model (census.tex), and, through batch.py, how the batch-read variant was used
+of every reference harness on every model (census.tex), and, through batch.py, how the batch-read variants were used
 (batch.tex). A run
 counts when it is of its task's current code and the benchmark's current version, as in ./run.sh view, and, for a variant
 (a harness with a folder in harnesses/), of its current code too: a sweep starts a changed variant's runs afresh but leaves
@@ -16,6 +16,7 @@ failure, with its error as the reason.
 """
 
 import json
+import math
 import re
 import sys
 from dataclasses import dataclass, field
@@ -39,7 +40,7 @@ DIGITS = "Zero One Two Three Four Five Six Seven Eight Nine".split()
 # Categorical colors in a fixed order, one per harness as listed (adjacent pairs pass the colorblind and
 # normal-vision separation checks on white); the tables carry every value the figures show.
 PALETTE = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]
-NO_ANSWER = re.compile(r"no <answer>")
+NO_ANSWER = re.compile(r"\bno (?:<answer>|answer block)", re.IGNORECASE)
 
 
 @dataclass
@@ -50,9 +51,9 @@ class ReportConfig(Config):
     # The harness the variant builds on and the variant, compared call by call in repeats.tex (repeats.py).
     base: str = "pi"
     variant: str = "pi-toolcache"
-    # A second variant, the batch-read one (harnesses/pi-toolcache-batch/), compared with the base on each of
-    # batch_models (the first model when empty), and whose use batch.tex reports; none when empty.
-    batch: str = ""
+    # The batch-read variants (harnesses/pi-toolcache-batch/ and pi-toolcache-v5/), each compared with the base on
+    # each of batch_models (the first model when empty), and whose use batch.tex reports; none when empty.
+    batch: list[str] = field(default_factory=list)
     batch_models: list[str] = field(default_factory=list)
 
 
@@ -71,10 +72,10 @@ def short(model: str) -> str:
 
 
 def variants_of(config: ReportConfig) -> dict[str, list[str]]:
-    """Each variant and the models it ran on: the variant on the first model, and the batch variant on its models."""
+    """Each variant and the models it ran on: the variant on the first model, and each batch variant on its models."""
     found = {config.variant: config.models[:1]}
-    if config.batch:
-        found[config.batch] = list(config.batch_models) or config.models[:1]
+    for variant in config.batch:
+        found[variant] = list(config.batch_models) or config.models[:1]
     return found
 
 
@@ -123,7 +124,13 @@ def right(result: dict) -> bool:
 
 
 def why(result: dict) -> str:
-    return result["result"]["error"] if result["result"]["error"] is not None else result["result"]["check"]["reason"]
+    error = result["result"]["error"]
+    if error is None:
+        return result["result"]["check"]["reason"]
+    # The full 402 response contains account metadata; only the cause belongs in the report.
+    if "with 402:" in error and "openrouter_credits" in error:
+        return "OpenRouter HTTP 402: insufficient credit for the requested token limit (not graded)"
+    return error
 
 
 def stats(results: list[dict]) -> dict[str, float]:
@@ -170,11 +177,25 @@ def values_of(s: dict[str, float]) -> dict[str, str]:
         "Seconds": f"{s['seconds']:.1f}",
         "Cost": f"{s['cost']:.2f}",
         "CostPerRun": f"{s['cost'] / s['runs']:.4f}",
+        "CostPerRight": f"{s['cost'] / s['right']:.4f}" if s["right"] else "--",
+        "InputPerRight": f"{s['input'] * s['runs'] / s['right']:,.0f}" if s["right"] else "--",
         "Calls": f"{s['calls']:.1f}",
         "ModelCalls": f"{s['model_calls']:.1f}",
         "InputPerCall": f"{s['input'] / s['model_calls']:,.0f}" if s["model_calls"] else "--",
         "ToolShare": f"{100 * s['tool_seconds'] / s['seconds']:.0f}" if s["seconds"] else "--",
     }
+
+
+def fisher(right_a: int, runs_a: int, right_b: int, runs_b: int) -> float:
+    """The two-sided p-value of Fisher's exact test that two harnesses' shares of runs right are the same: the chance,
+    with the margins fixed, of a table as unlikely as the one seen or less."""
+    total, rights = runs_a + runs_b, right_a + right_b
+
+    def chance(k: int) -> float:
+        return math.comb(runs_a, k) * math.comb(runs_b, rights - k) / math.comb(total, rights)
+
+    seen = chance(right_a)
+    return min(1.0, sum(p for k in range(max(0, rights - runs_b), min(runs_a, rights) + 1) if (p := chance(k)) <= seen * (1 + 1e-9)))
 
 
 def compared(name: str, before: dict[str, float], after: dict[str, float]) -> list[str]:
@@ -183,6 +204,10 @@ def compared(name: str, before: dict[str, float], after: dict[str, float]) -> li
     found = {key: change(before[field], after[field]) for key, field in keys.items()}
     found["InputPerCall"] = change(before["input"] / before["model_calls"], after["input"] / after["model_calls"]) if before["model_calls"] and after["model_calls"] else "--"
     found["CostPerRun"] = change(before["cost"] / before["runs"], after["cost"] / after["runs"])
+    p = fisher(int(before["right"]), int(before["runs"]), int(after["right"]), int(after["runs"]))
+    found["RightP"] = "< 0.001" if p < 0.001 else f"{p:.3f}" if p < 0.01 else f"{p:.2f}"
+    found["CostPerRight"] = change(before["cost"] / before["right"], after["cost"] / after["right"]) if before["right"] and after["right"] else "--"
+    found["InputPerRight"] = change(before["input"] * before["runs"] / before["right"], after["input"] * after["runs"] / after["right"]) if before["right"] and after["right"] else "--"
     return [f"\\newcommand{{\\{macro('Compare', name)}{key}Change}}{{{value}}}" for key, value in found.items()]
 
 
@@ -258,7 +283,7 @@ def numbers(config: ReportConfig, grouped: dict[tuple[str, str, str], list[dict]
     tasks = f"'tasks=[{listed(config.tasks)}]'"
     names = ["\\texttt{" + tex(model).replace("/", "/\\allowbreak ") + "}" for model in config.models]
     lines += [
-        f"\\newcommand{{\\SweepTaskZero}}{{./run.sh sweep {tasks} 'harnesses=[{listed(references)}]' 'models=[{listed(config.models)}]'}}",
+        f"\\newcommand{{\\SweepTaskZero}}{{./run.sh sweep {tasks} 'harnesses=[{listed(references)}]' 'models=[{listed(config.models)}]' repeats=1}}",
         f"\\newcommand{{\\ModelNames}}{{{' and '.join([', '.join(names[:-1]), names[-1]] if len(names) > 1 else names)}}}",
     ]
     if (config.variant, first) in comparisons(config):
@@ -282,7 +307,7 @@ def numbers(config: ReportConfig, grouped: dict[tuple[str, str, str], list[dict]
 
 def compare_table(config: ReportConfig, grouped: dict[tuple[str, str, str], list[dict]], variant: str, model: str) -> str:
     """\\CompareTable<Variant><Model>: per task and over all the tasks, the base's and the variant's runs right, mean input
-    tokens and model calls per run, and the variant's change in each and in cost per run."""
+    tokens and model calls per run, and the variant's change in each, in cost per run and in cost per run right."""
     rows = []
     for label, tasks in [*((tex(task), [task]) for task in config.tasks), ("All tasks", config.tasks)]:
         b = stats([r for task in tasks for r in grouped[task, config.base, model]])
@@ -290,13 +315,14 @@ def compare_table(config: ReportConfig, grouped: dict[tuple[str, str, str], list
         rows.append(
             ("\\midrule " if label == "All tasks" else "")
             + f"{label} & {b['right']}/{b['runs']} & {v['right']}/{v['runs']} & {b['input']:,.0f} & {v['input']:,.0f} & {change(b['input'], v['input'])} & "
-            f"{b['model_calls']:.1f} & {v['model_calls']:.1f} & {change(b['model_calls'], v['model_calls'])} & {change(b['cost'] / b['runs'], v['cost'] / v['runs'])} \\\\"
+            f"{b['model_calls']:.1f} & {v['model_calls']:.1f} & {change(b['model_calls'], v['model_calls'])} & {change(b['cost'] / b['runs'], v['cost'] / v['runs'])} & "
+            f"{change(b['cost'] / b['right'], v['cost'] / v['right']) if b['right'] and v['right'] else '--'} \\\\"
         )
     table = [
-        "\\begin{center}\\footnotesize\\setlength{\\tabcolsep}{3.5pt}",
-        "\\begin{tabular}{lrrrrrrrrr}\\toprule",
-        " & \\multicolumn{2}{c}{Runs right} & \\multicolumn{3}{c}{Input tokens per run} & \\multicolumn{3}{c}{Model calls per run} & Cost per run \\\\",
-        f"Task & \\texttt{{{tex(config.base)}}} & variant & \\texttt{{{tex(config.base)}}} & variant & change (\\%) & \\texttt{{{tex(config.base)}}} & variant & change (\\%) & change (\\%) \\\\\\midrule",
+        "\\begin{center}\\scriptsize\\setlength{\\tabcolsep}{2pt}",
+        "\\begin{tabular}{lrrrrrrrrrr}\\toprule",
+        " & \\multicolumn{2}{c}{Runs right} & \\multicolumn{3}{c}{Input tokens per run} & \\multicolumn{3}{c}{Model calls per run} & \\multicolumn{2}{c}{Cost change (\\%)} \\\\",
+        f"Task & \\texttt{{{tex(config.base)}}} & variant & \\texttt{{{tex(config.base)}}} & variant & change (\\%) & \\texttt{{{tex(config.base)}}} & variant & change (\\%) & per run & per right run \\\\\\midrule",
         *rows,
         "\\bottomrule\\end{tabular}\\end{center}",
     ]
@@ -337,39 +363,96 @@ def spread(config: ReportConfig, grouped: dict[tuple[str, str, str], list[dict]]
     table = [
         "\\begin{center}\\footnotesize\\setlength{\\tabcolsep}{4pt}",
         "\\begin{tabular}{llcc}\\toprule",
-        f"Task & Harness & Runs right, repeat 1 / \\ldots / {repeats_made} & Input tokens per run, repeat 1 / \\ldots / {repeats_made} \\\\\\midrule",
+        f"Task & Harness & Runs right, repeats 1--{repeats_made} & Input tokens per run, repeats 1--{repeats_made} \\\\\\midrule",
         *rows,
         "\\bottomrule\\end{tabular}\\end{center}",
     ]
     return lines + [f"\\newcommand{{\\{table_name}}}{{" + "\n".join(table) + "}"]
 
 
-def task0(config: ReportConfig, grouped: dict[tuple[str, str, str], list[dict]]) -> str:
-    """One table per task: a row per model and harness with the mean of each measurement over its runs (and of its tool
-    calls) and the runs right, then every failed run with the verifier's reason or the harness's error."""
-    parts = []
+def breakable(text: str) -> str:
+    """LaTeX text (already escaped) that may break after a comma and inside a long hex string, such as a SHA-256 in a
+    manifest diagnostic, so that no reason runs past the margin; every character stays."""
+    text = re.sub(r"[0-9a-f]{16,}", lambda m: r"\allowbreak{}".join(re.findall(".{1,8}", m[0])), text)
+    return text.replace(",", r",\allowbreak{}")
+
+
+def short_why(result: dict) -> str:
+    """Where and why a run failed, in a few words for the Task 0 tables: the kind of error, a missing answer block, or
+    the start of the verifier's reason (the whole reason is in the appendix, task0_failures.tex)."""
+    error = result["result"]["error"]
+    if error is not None:
+        if "ConnectionReset" in error:
+            return "error: the provider reset the connection"
+        if "402" in error and "credit" in error.lower():
+            return "error: OpenRouter refused for lack of credit (HTTP 402)"
+        if "timed out" in error.lower():
+            return "error: a model request timed out"
+        first = error.strip().splitlines()[0] if error.strip() else error
+        return "error: " + (tex(first[:60]) + "\\ldots" if len(first) > 60 else tex(first))
+    reason = why(result)
+    if NO_ANSWER.search(reason):
+        return "no answer block in the final reply"
+    cut = reason[:70]
+    return "wrong: " + breakable(tex(cut)) + ("\\ldots" if len(reason) > 70 else "")
+
+
+def task0(config: ReportConfig, grouped: dict[tuple[str, str, str], list[dict]]) -> tuple[str, str]:
+    """Task 0's tables, one pair per task: a row per model and reference harness with the mean of each measurement over
+    its runs (and of its tool calls) and the runs right; then where and why runs failed, a row per model, harness and
+    short reason with the cases (short_why). Also the appendix: every failed run with the verifier's whole reason or
+    the harness's whole error."""
+    variants = variants_of(config)
+    references = [harness for harness in config.harnesses if harness not in variants]
+    parts, appendix = [], []
     for task in config.tasks:
-        rows, failures = [], []
+        rows, failures, full = [], [], []
         for model in config.models:
-            for harness in config.harnesses:
+            if rows:
+                rows.append("\\midrule")
+            first, failed_in_model, last_harness = True, False, None
+            for harness in references:
                 if (task, harness, model) not in grouped:
                     continue
                 made = grouped[task, harness, model]
                 s = stats(made)
                 rows.append(
-                    f"{tex(short(model))} & {tex(harness)} & {s['cached']:,.0f} & {s['input']:,.0f} & {s['output']:,.0f} & {s['calls']:.1f} & {s['right']}/{s['runs']} & {s['seconds']:.1f} \\\\"
+                    f"{tex(short(model)) if first else ''} & {tex(harness)} & {s['cached']:,.0f} & {s['input']:,.0f} & {s['output']:,.0f} & {s['calls']:.1f} & {s['right']}/{s['runs']} & {s['seconds']:.1f} \\\\"
                 )
-                failures += [f"{tex(short(model))}, {tex(harness)}, case {r['run']['case']}: {tex(why(r))}" for r in made if not right(r)]
+                first = False
+                cases: dict[str, list[str]] = {}
+                for r in sorted(made, key=lambda r: r["run"]["case"]):
+                    if not right(r):
+                        cases.setdefault(short_why(r), []).append(r["run"]["case"])
+                        full.append(f"\\item {tex(short(model))}, {tex(harness)}, case {r['run']['case']}: " + breakable(tex(why(r))))
+                for reason, listed_cases in cases.items():
+                    counted = {case: listed_cases.count(case) for case in dict.fromkeys(listed_cases)}
+                    where = ", ".join(f"{case}" + (f" (\\texttimes{n})" if n > 1 else "") for case, n in counted.items())
+                    if not failed_in_model and failures:
+                        failures.append("\\midrule")
+                    failures.append(f"{tex(short(model)) if not failed_in_model else ''} & {tex(harness) if harness != last_harness else ''} & {where} & {reason} \\\\")
+                    failed_in_model, last_harness = True, harness
         parts += [
             f"\\paragraph{{{tex(task)}.}}",
-            "\\begin{center}\\footnotesize\\setlength{\\tabcolsep}{3pt}",
-            "\\begin{tabular}{llrrrrcr}\\toprule",
+            "\\begin{center}\\footnotesize\\setlength{\\tabcolsep}{4pt}",
+            "\\begin{tabular}{llrrrrrr}\\toprule",
             "Model & Harness & Cached & Input (incl.\\ cached) & Output & Tool calls & Right & Latency (s) \\\\\\midrule",
             *rows,
             "\\bottomrule\\end{tabular}\\end{center}",
-            "\\noindent Failures: " + ("; ".join(failures) if failures else "none") + ".\n",
         ]
-    return "\n".join(parts)
+        if failures:
+            parts += [
+                "\\begin{center}\\footnotesize\\setlength{\\tabcolsep}{4pt}\\renewcommand{\\arraystretch}{1.1}",
+                "\\begin{tabular}{@{}llp{0.17\\linewidth}>{\\raggedright\\arraybackslash}p{0.5\\linewidth}@{}}\\toprule",
+                "Model & Harness & Failed cases & Where and why \\\\\\midrule",
+                *failures,
+                "\\bottomrule\\end{tabular}\\end{center}",
+            ]
+        else:
+            parts.append("\\noindent No run of this task failed.\n")
+        if full:
+            appendix += [f"\\paragraph{{{tex(task)}.}}", "\\begin{itemize}\\setlength{\\itemsep}{0pt}\\small\\raggedright", *full, "\\end{itemize}"]
+    return "\n".join(parts), "\n".join(appendix)
 
 
 def figure(config: ReportConfig, grouped: dict[tuple[str, str, str], list[dict]]) -> None:
@@ -401,13 +484,15 @@ def figure(config: ReportConfig, grouped: dict[tuple[str, str, str], list[dict]]
 def main(config: ReportConfig) -> None:
     grouped, older = runs(config)
     (HERE / "numbers.tex").write_text(numbers(config, grouped), encoding="utf-8")
-    (HERE / "task0.tex").write_text(task0(config, grouped), encoding="utf-8")
+    tables, failures = task0(config, grouped)
+    (HERE / "task0.tex").write_text(tables, encoding="utf-8")
+    (HERE / "task0_failures.tex").write_text(failures, encoding="utf-8")
     figure(config, grouped)
     repeats.write(config.tasks, config.models[0], config.base, config.variant, grouped, older)
     references = [harness for harness in config.harnesses if harness not in variants_of(config)]
     repeats.census(config.tasks, [(harness, model) for harness in references for model in config.models], grouped)
     if config.batch:
-        batch.write(config.tasks, config.base, config.batch, models_of(config, config.batch), grouped)
+        batch.write(config.tasks, config.base, config.batch, list(config.batch_models) or config.models[:1], grouped)
     print(f"wrote numbers.tex, task0.tex, main_plot.pdf, repeats.tex, repeats_plot.pdf, census.tex{' and batch.tex' if config.batch else ''} in {HERE}")
 
 
