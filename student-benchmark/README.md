@@ -24,6 +24,10 @@ and globs in one call, answers an unchanged reread with a short `[cached]` note 
 8-line blocks instead of resending them, and keeps a log. Version 5 uses the same server, byte for byte, and only
 changes the system prompt.
 
+The ten tasks, with all ten cases each, are on our forks of the course repository: Pahchan's five on the branch
+`tasks-10-cases` of `pahchangarg/nanoagent`, Raghav's five on the branch `rrb6-experiments` of `raghavbollam/nanoagent`.
+We also packaged version 3's cache as a standalone MCP server, `toolcache-mcp`, for use outside the benchmark.
+
 ## How to run
 
 In a checkout of the course benchmark (`./install.sh` done, an OpenRouter key in `.env`):
