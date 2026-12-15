@@ -25,7 +25,7 @@ and globs in one call, answers an unchanged reread with a short `[cached]` note 
 changes the system prompt.
 
 The ten tasks, with all ten cases each, are on our forks of the course repository: Pahchan's five on the branch
-`tasks-10-cases` of `pahchangarg/nanoagent`, Raghav's five on the branch `rrb6-experiments` of `raghavbollam/nanoagent`.
+`tasks-10-cases` of `pahchangarg/nanoagent`, Raghav's five on the branch `rrb6` of `raghavbollam/nanoagent`, submitted as [pull request #98](https://github.com/RUSH-LAB/nanoagent/pull/98).
 We also packaged version 3's cache as a standalone MCP server, `toolcache-mcp`, for use outside the benchmark.
 
 ## How to run
