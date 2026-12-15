@@ -1,6 +1,6 @@
 # Final project plan: sound tool-call caching in nanoagent
 
-Due **Dec 15, 11:59 pm CT**. Submit a PDF on Canvas, and check the code in (or send a zip with a Makefile, run instructions, and a script for the main plot). The report must list both NetIDs (Pahchan: pp63, Raghav: TBD).
+Due **Dec 15, 11:59 pm CT**. Submit a PDF on Canvas, and check the code in (or send a zip with a Makefile, run instructions, and a script for the main plot). The report must list both NetIDs (Pahchan: pp63, Raghav: rrb6).
 
 ## What changed from the abstract
 - **Harness:** the course harness, RUSH-LAB/nanoagent (https://github.com/RUSH-LAB/nanoagent), instead of OpenClaw. It is also the baseline the report has to link.
