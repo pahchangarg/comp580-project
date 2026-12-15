@@ -1,6 +1,6 @@
 # Final project: Sound Tool-Call Caching for Agent Harnesses
 
-COMP 480/580, Fall 2026. Team: Pahchan Garg (pp63) and Raghav Bollaman (NetID TBD).
+COMP 480/580, Fall 2026. Team: Pahchan Garg (pp63) and Raghav Bollam (rrb6).
 **Due: Dec 15, 2026, 11:59 pm CT.** Submit the report PDF on Canvas and check in the code (or send a zip
 with the code, Makefile, run instructions and the main-plot script). Full requirements:
 [FINAL_REPORT_REQUIREMENTS.md](FINAL_REPORT_REQUIREMENTS.md).

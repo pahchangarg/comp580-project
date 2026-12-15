@@ -1,6 +1,6 @@
 # Sound tool-call caching for agent harnesses
 
-COMP 480/580 final project: Pahchan Garg (pp63) and Raghav Bollaman (NetID TBD).
+COMP 480/580 final project: Pahchan Garg (pp63) and Raghav Bollam (rrb6).
 
 **The final version is in [student-benchmark/](student-benchmark/)**: the cache as variants of the course benchmark's
 `pi` harness, with the report and its scripts. The rest of this repository is the earlier design.
